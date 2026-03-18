@@ -1,0 +1,261 @@
+---
+title: "Survival Analysis Homework 1"
+author: "Liam Cawley"
+date: "2026-01-23"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r}
+library(survival)
+library(foreign)
+library(ggplot2)
+library(survminer)
+library(rms)
+library(flexsurv)
+library(dplyr)
+library(ciTools)
+library(here)
+library(visreg)
+library(cmprsk)
+library(rlang)
+
+library(reticulate)
+
+use_python("C:\\Users\\willi\\anaconda3\\python.exe")
+#use_python("C:\\Users\\liam_\\anaconda3\\python.exe")
+```
+
+```{r}
+library(aws.s3)
+
+#Finding the AWS S3 bucket
+bucket_exists(
+  bucket = "s3://survival2024/",
+  region = "us-east-1"
+)
+```
+
+```{r}
+files <- get_bucket_df(
+  bucket = "s3://survival2024/",
+  region = "us-east-1",
+  max = 20000
+) %>%
+  as_tibble()
+
+#Downloading files
+save_object(
+  object = "hurricane.csv",
+  bucket = "s3://survival2024/",
+  region = "us-east-1",
+  file = "hurricane"
+)
+```
+```{r}
+#You can now start Wrangling the data...
+df <- read.csv("hurricane")
+
+
+##### Datasets on AWS for survival:
+# bladder.csv
+# heart.csv
+# hurricane.csv
+# leaders.csv
+# liver.csv
+# loyalty.csv
+# lung_R.csv
+# recid.csv
+# recid_lag.csv
+# recid_long.csv
+```
+
+Question 1: Give the number of pumps for each failure type and the number that did not fail
+```{r}
+df$event <- ifelse(df$reason == 0, 0, 1)
+df$reason <- as.factor(df$reason)
+
+prop.table(table(df$reason)) * 100
+```
+
+Question 2: Give the average time until failure for each failure type. Are means a good measure for length of survival? Discuss why or why not.
+```{r}
+df |>
+  group_by(reason) |>
+  summarize(mean_val = mean(hour, na.rm = TRUE))
+
+ggplot(df, aes(x = reason, y = hour)) + geom_boxplot()
+```
+Question 3: Create and upload the survival probability across time for pumps broken down by failure type overlaid into one graph
+```{r}
+failure.KP2 = survfit(Surv(hour, event) ~ reason, data = df)
+surv_plot <- ggsurvplot(failure.KP2, data = df, palette = c("blue", "orange", "red", "green", "yellow"))
+surv_plot
+
+ggsave(
+  filename = "surv_plot1.jpeg",
+  plot = surv_plot$plot,
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```
+Question 4: Create and upload the graph of conditional failure probabilities across time for pumps broken down by failure type overlaid into one graph
+
+```{r}
+haz.df <- data.frame()
+for (i in seq_along(failure.KP2$strata)) {
+  group_name <- names(failure.KP2$strata)[i]
+  
+  idx_start <- if (i == 1) 1 else sum(failure.KP2$strata[1: (i-1)]) + 1
+  idx_end <- sum(failure.KP2$strata[1:i])
+  
+  h <- failure.KP2$n.event[idx_start:idx_end] / failure.KP2$n.risk[idx_start:idx_end]
+  
+  temp <- data.frame(
+    Time = failure.KP2$time[idx_start:idx_end],
+    Hazard = h,
+    Group = gsub("reason=", "", group_name)
+  )
+  haz.df <- rbind(haz.df, temp)
+}
+```
+
+
+```{r}
+haz_plot1 <- ggplot(haz.df, aes(x = Time, y = Hazard, color = Group)) +
+  geom_step(size = 1) +
+  geom_smooth(se = FALSE, method = "loess") +
+  labs (x = "Time", y = "Hazard", color = "Reason") +
+  theme_minimal()
+
+ggsave(
+  filename = "haz_plot1.jpeg",
+  plot = haz_plot1,
+  width = 8,
+  height = 6,
+  dpi = 300)
+```
+
+
+Question 5: Provide a statistical test to see if the major types of failure have similar survival probabilities across time (include null and alternative hypotheses, test statistic, p-value and conclusion)
+```{r}
+survdiff(Surv(hour, event) ~ reason, data = df, rho = 1)
+```
+
+Homework 2 Start
+
+Question 1: Using all of the variables mentioned in the description, build an AFT model with your target variable being the time to flood events (HINT: Censor all observations that are not a Flood failure. In other words, your censor variable is now flood vs. no flood, NOT survive vs not survive. This process is actually called competing risks which we will be discussing later in the course.).  Use only main effects in this model (No interactions and no H1-H48 variables).  Using the cumulative hazard graphs, which of the following distributions is the best.
+
+Censoring all observations that are not a Flood failure
+```{r}
+df2 <- read.csv("hurricane")
+```
+
+```{r}
+df2$event <- ifelse(df2$reason == 1, 1, 0)
+df2$reason <- as.factor(df2$reason)
+
+prop.table(table(df2$event)) * 100
+```
+
+
+```{r}
+df2_clean <- df2 |>
+  select(-c(9:56))
+
+df2_clean <- df2_clean |>
+  select(-survive)
+```
+
+```{r}
+aft.formula <- Surv(hour, event) ~ backup + bridgecrane + servo + trashrack + elevation + slope + age + gear
+
+aft_ll <- flexsurvreg(formula = aft.formula, data = df2_clean, dist = "llogis")
+aft_exp <- flexsurvreg(formula = aft.formula, data = df2_clean, dist = "exp")
+aft_gg <- flexsurvreg(formula = aft.formula, data = df2_clean, dist = "gengamma")
+
+plot(aft_ll, type = "cumhaz", ci = TRUE, conf.int = FALSE, las = 1, bty = "n",
+     xlab = "hour", ylab = "Cumulative Hazard", main = "Logistic")
+
+plot(aft_exp, type = "cumhaz", ci = TRUE, conf.int = FALSE, las = 1, bty = "n",
+     xlab = "hour", ylab = "Cumulative Hazard", main = "Exponential")
+
+plot(aft_gg, type = "cumhaz", ci = TRUE, conf.int = FALSE, las = 1, bty = "n",
+     xlab = "hour", ylab = "Cumulative Hazard", main = "Gamma")
+
+```
+
+Question 2: Using all of the variables from the previous question, compare the generalized Gamma distribution to the Exponential Distribution in a hypothesis test.  What is the p-value when performing this hypothesis test  (keep significance to 4 decimal places).
+
+Goodness of Fit tests
+```{r}
+
+like.ll <- aft_ll$loglik
+like.exp <- aft_exp$loglik
+like.g <- aft_gg$loglik
+
+pval.e.g <- pchisq((-2*(like.g - like.exp)), 2, lower.tail = F)
+
+pval.e.g
+
+
+```
+
+Question 4: We will be using the Weibull distribution for the following questions.  Perform a backward elimination using the BIC criterion.  List all the variables in the final model:
+
+```{r}
+aft_w <- survreg(formula = aft.formula, data = df2_clean, dist = "weibull")
+
+aft_w_fit <- step(aft_w, direction = "backward", k = log(nrow(df2_clean)))
+summary(aft_w_fit)
+```
+
+Question 6: Analyze the pumps that failed due to flood failure and evaluate which pumps you would recommend getting an upgrade on the factors you found significant in your model.  Paste the list of pumps, along with the type of upgrade you are recommending in the space below.
+
+```{r}
+quant.prob = seq(0.05, 0.95, by = 0.05)
+survprob = predict(aft_w_fit, type = "quantile", se.fit = TRUE, p = quant.prob)
+surv.prob = rev(quant.prob)
+
+survprob.actual = 1 - psurvreg(df2_clean$hour,
+                               mean = predict(aft_w_fit, type = "lp"),
+                               scale = aft_w_fit$scale, distribution = aft_w_fit$dist)
+
+new_time = qsurvreg(1 - survprob.actual,
+                    mean = predict(aft_w_fit, type = "lp") + 
+                      coef(aft_w_fit)['servo'],
+                    scale = aft_w_fit$scale,
+                    distribution = aft_w_fit$dist)
+
+df2_clean$new_time = pmin(new_time, 48)
+df2_clean$diff = df2_clean$new_time - df2_clean$hour
+
+```
+
+```{r}
+df2_event <- df2_clean |>
+  filter(event == 1)
+
+df2_event <- df2_event |>
+  filter(servo == 0)
+
+df2_event$index <- seq_len(nrow(df2_event))
+
+#glimpse(df2_event)
+```
+
+```{r}
+df2_event_sorted <- df2_event |>
+  arrange(desc(new_time), desc(diff)) |>
+  head(16) |>
+  select(index, servo, hour, new_time, diff)
+
+sum(df2_event_sorted$diff)
+```
+
+
+
